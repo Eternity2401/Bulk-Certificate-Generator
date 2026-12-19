@@ -87,11 +87,11 @@ def test_create_and_process_job_e2e(client: TestClient, db_session: Session):
         headers={"Accept": "text/html"},
     )
     assert verify_html_res.status_code == 200
-    assert "AUTHENTIC" in verify_html_res.text
+    assert "RECORD FOUND" in verify_html_res.text
     assert "Alice Wonderland" in verify_html_res.text
 
 
-def test_individual_failure_isolation(client: TestClient, db_session: Session):
+def test_individual_failure_isolation(client: TestClient, db_session: Session, monkeypatch):
     """
     Verify that an exception generating one certificate does not prevent
     other valid certificates from completing successfully.
@@ -106,17 +106,18 @@ def test_individual_failure_isolation(client: TestClient, db_session: Session):
         ],
     }
 
+    from app.services import certificate_service as worker
+    render = worker.generate_certificate_pdf
+
+    def render_with_failure(**kwargs):
+        if kwargs["recipient_name"] == "Trigger Failure":
+            raise OSError("Simulated PDF error")
+        return render(**kwargs)
+
+    monkeypatch.setattr(worker, "generate_certificate_pdf", render_with_failure)
     res = client.post("/api/v1/certificates/generate", json=payload)
     assert res.status_code == 202
     job_id = res.json()["job_id"]
-
-    # Invalidate recipient name on the second item in DB to trigger isolated exception
-    items = db_session.query(CertificateItem).filter(CertificateItem.job_id == job_id).all()
-    items[1].recipient_name = ""  # Empty name will fail validation in worker
-    db_session.commit()
-
-    # Process job with test session
-    process_certificate_job(job_id, db=db_session)
 
     # Check status
     status_res = client.get(f"/api/v1/certificates/jobs/{job_id}")

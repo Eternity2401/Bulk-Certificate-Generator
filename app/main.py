@@ -10,6 +10,8 @@ from fastapi.templating import Jinja2Templates
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 
+from fastapi.concurrency import run_in_threadpool
+from app.services.certificate_service import recover_jobs
 from app.config import settings
 from app.db.database import init_db
 from app.api.routes import router as certificates_router
@@ -19,6 +21,7 @@ from app.api.routes import router as certificates_router
 async def lifespan(app: FastAPI):
     """Initializes database schema on startup."""
     init_db()
+    await run_in_threadpool(recover_jobs)
     yield
 
 
@@ -26,7 +29,7 @@ app = FastAPI(
     title=settings.PROJECT_NAME,
     version=settings.VERSION,
     description=(
-        "Production-grade, lightweight Bulk Certificate Generator API. "
+        "Lightweight Bulk Certificate Generator API. "
         "Accepts bulk recipient requests, validates data, generates ReportLab "
         "PDF certificates with embedded QR codes, tracks real-time background progress, "
         "and provides single & ZIP batch downloads."

@@ -2,12 +2,15 @@
 API Route Handlers for Bulk Certificate Generation, Status Tracking,
 PDF Downloads, Batch ZIP Retrieval, and Public Certificate Verification.
 """
+import hashlib
 import io
 import uuid
 import secrets
 import string
 import zipfile
-from pathlib import Path
+from pydantic import UUID4
+from fastapi import Header
+from sqlalchemy.exc import IntegrityError
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Request, status
 from fastapi.responses import FileResponse, StreamingResponse, HTMLResponse
@@ -16,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db.database import get_db
-from app.db.models import Job, CertificateItem, JobStatus, ItemStatus
+from app.db.models import Submission, Job, CertificateItem, JobStatus, ItemStatus
 from app.schemas.certificate import (
     CertificateGenerateRequest,
     GenerateJobAcceptedResponse,
@@ -40,6 +43,16 @@ def generate_unique_cert_id() -> str:
     return f"CERT-{part1}-{part2}"
 
 
+def replay(db: Session, previous: Submission, digest: str):
+    if previous.fingerprint != digest:
+        raise HTTPException(409, "This Idempotency-Key was already used for a different batch.")
+    job = db.get(Job, previous.job_id)
+    return GenerateJobAcceptedResponse(
+        job_id=job.id, status=job.status, total_count=job.total_count,
+        message="Existing job returned. No new certificates scheduled.",
+    )
+
+
 @router.post(
     "/generate",
     response_model=GenerateJobAcceptedResponse,
@@ -49,12 +62,20 @@ def generate_unique_cert_id() -> str:
 def create_certificate_job(
     payload: CertificateGenerateRequest,
     background_tasks: BackgroundTasks,
+    idempotency_key: Optional[UUID4] = Header(None),
     db: Session = Depends(get_db),
 ):
     """
     Accepts a bulk certificate generation request, initializes the job and items in the database,
     and enqueues background processing via FastAPI BackgroundTasks.
     """
+    if idempotency_key:
+        key = str(idempotency_key)
+        digest = hashlib.sha256(payload.model_dump_json().encode()).hexdigest()
+        existing = db.get(Submission, key)
+        if existing:
+            return replay(db, existing, digest)
+
     job_id = str(uuid.uuid4())
     total_recipients = len(payload.recipients)
 
@@ -83,7 +104,19 @@ def create_certificate_job(
         )
         db.add(item)
 
-    db.commit()
+    try:
+        if idempotency_key:
+            db.flush()
+            db.add(Submission(key=key, fingerprint=digest, job_id=job_id))
+        db.commit()
+    except IntegrityError:
+        # A racing request may have committed the same key after our initial lookup.
+        db.rollback()
+        if idempotency_key:
+            existing = db.get(Submission, key)
+            if existing:
+                return replay(db, existing, digest)
+        raise
 
     # 3. Enqueue background task
     background_tasks.add_task(process_certificate_job, job_id)
@@ -219,7 +252,7 @@ def download_all_certificates(job_id: str, db: Session = Depends(get_db)):
 
 @router.get(
     "/verify/{certificate_id}",
-    summary="Verify certificate authenticity by unique certificate ID",
+    summary="Check a demo record by certificate ID",
 )
 def verify_certificate(
     certificate_id: str,
@@ -228,7 +261,7 @@ def verify_certificate(
 ):
     """
     Looks up certificate information by certificate ID.
-    Returns JSON for API clients or renders an authentic HTML certificate verification badge.
+    Returns JSON for API clients or renders the matching demo record.
     """
     item = (
         db.query(CertificateItem)
