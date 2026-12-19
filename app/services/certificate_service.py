@@ -4,8 +4,8 @@ Handles asynchronous generation with per-recipient error isolation,
 real-time database state updates, and job completion aggregation.
 """
 import re
-from datetime import datetime
-from pathlib import Path
+from datetime import datetime, timezone
+import logging
 from typing import Optional
 from sqlalchemy.orm import Session
 from app.config import settings
@@ -32,12 +32,14 @@ def process_certificate_job(job_id: str, db: Optional[Session] = None) -> None:
     """
     should_close = False
     if db is None:
-        db = SessionLocal()
+        # The worker owns these rows. Expiring the entire batch on each
+        # commit forces repeated refreshes and quadratic traversal.
+        db = SessionLocal(expire_on_commit=False)
         should_close = True
 
     try:
         job = db.query(Job).filter(Job.id == job_id).first()
-        if not job:
+        if not job or job.status not in (JobStatus.PENDING, JobStatus.PROCESSING):
             return
 
         # Transition job to PROCESSING
@@ -50,6 +52,8 @@ def process_certificate_job(job_id: str, db: Optional[Session] = None) -> None:
         items = db.query(CertificateItem).filter(CertificateItem.job_id == job.id).all()
 
         for item in items:
+            if item.status in (ItemStatus.COMPLETED, ItemStatus.FAILED):
+                continue
             item.status = ItemStatus.PROCESSING
             db.commit()
 
@@ -63,16 +67,19 @@ def process_certificate_job(job_id: str, db: Optional[Session] = None) -> None:
                 pdf_path = job_dir / pdf_filename
 
                 # Generate the ReportLab vector PDF with embedded QR code
+                staging = pdf_path.with_suffix('.part')
                 generate_certificate_pdf(
-                    file_path=pdf_path,
+                    file_path=staging,
                     recipient_name=item.recipient_name,
                     course_name=job.course_name,
                     issue_date=job.issue_date,
                     certificate_id=item.certificate_id,
                 )
 
-                # Relative path from project root for portability
-                relative_path = pdf_path.relative_to(settings.BASE_DIR)
+                staging.replace(pdf_path)
+
+                # Keep external volumes usable as well as the default storage.
+                relative_path = pdf_path.relative_to(settings.BASE_DIR) if pdf_path.is_relative_to(settings.BASE_DIR) else pdf_path
                 item.file_path = str(relative_path).replace("\\", "/")
                 item.status = ItemStatus.COMPLETED
                 item.error_message = None
@@ -87,7 +94,7 @@ def process_certificate_job(job_id: str, db: Optional[Session] = None) -> None:
             db.commit()
 
         # Finalize job status
-        job.completed_at = datetime.utcnow()
+        job.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
         if job.failed_count == 0:
             job.status = JobStatus.COMPLETED
         elif job.success_count > 0:
@@ -100,3 +107,16 @@ def process_certificate_job(job_id: str, db: Optional[Session] = None) -> None:
     finally:
         if should_close:
             db.close()
+
+
+def recover_jobs() -> None:
+    """Run before accepting requests in the single-worker SQLite deployment."""
+    with SessionLocal() as session:
+        ids = session.query(Job.id).filter(
+            Job.status.in_([JobStatus.PENDING, JobStatus.PROCESSING])
+        ).all()
+    for (job_id,) in ids:
+        try:
+            process_certificate_job(job_id)
+        except Exception:
+            logging.exception("Failed to resume job %s", job_id)

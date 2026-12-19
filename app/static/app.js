@@ -3,6 +3,7 @@
 // Handles form submission, CSV parsing, polling, presets, and UI interactions.
 // ==============================================================================
 
+let pendingSubmission = null;
 let currentInputMode = 'manual';
 let parsedCsvRecipients = [];
 let pollingIntervalId = null;
@@ -79,7 +80,7 @@ function loadSampleDemoRecipients() {
     showToast('Loaded 3 demo participants.');
 }
 
-function loadFaultTestRecipients() {
+function loadMoreSamples() {
     const tbody = document.getElementById('recipients-tbody');
     tbody.innerHTML = '';
     const samples = [
@@ -88,7 +89,7 @@ function loadFaultTestRecipients() {
         { name: 'Kyle Reese', email: 'kyle@example.com' }
     ];
     samples.forEach(s => addRecipientRow(s.name, s.email));
-    showToast('Loaded mixed test batch.');
+    showToast('Loaded 3 more sample names.');
 }
 
 function clearAllRecipients() {
@@ -229,13 +230,19 @@ function setupFormSubmit() {
             recipients: recipients
         };
 
+        const body = JSON.stringify(payload);
+        // Reuse a key only when retrying an unacknowledged, unchanged submission.
+        if (pendingSubmission?.body !== body) {
+            pendingSubmission = { body, key: window.crypto?.randomUUID?.() };
+        }
+        const headers = { 'Content-Type': 'application/json' };
+        if (pendingSubmission.key) headers['Idempotency-Key'] = pendingSubmission.key;
         setSubmitting(true);
 
         try {
             const response = await fetch('/api/v1/certificates/generate', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
+                headers, body
             });
 
             if (!response.ok) {
@@ -244,7 +251,8 @@ function setupFormSubmit() {
             }
 
             const data = await response.json();
-            showToast('Generation job scheduled!');
+            pendingSubmission = null;
+            showToast('Batch accepted. Tracking progress…');
             startMonitoringJob(data.job_id);
 
         } catch (err) {

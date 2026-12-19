@@ -14,7 +14,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "Bulk Certificate Generator"
-    VERSION: str = "1.0.0"
+    VERSION: str = "1.1.0"
     API_V1_STR: str = "/api/v1"
 
     # Base project directory
@@ -25,7 +25,7 @@ class Settings(BaseSettings):
     # - Local / Same machine: http://localhost:8000
     # - Local Wi-Fi / Phone testing: http://192.168.1.9:8000
     # - Production (Render): https://your-app.onrender.com
-    BASE_URL: str = "http://localhost:8000"
+    BASE_URL: str = os.getenv("RENDER_EXTERNAL_URL") or "http://localhost:8000"
 
     # SQLite Database URL
     DATABASE_URL: str = f"sqlite:///{BASE_DIR}/certificates.db"
@@ -37,7 +37,10 @@ class Settings(BaseSettings):
     @classmethod
     def clean_base_url(cls, v: str) -> str:
         """Strip whitespace and trailing slashes for clean URL concatenation."""
-        return v.strip().rstrip("/")
+        url = v.strip().rstrip("/")
+        if url and "://" not in url:
+            url = "https://" + url
+        return url
 
     model_config = SettingsConfigDict(
         env_file=str(BASE_DIR / ".env"),

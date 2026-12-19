@@ -15,6 +15,35 @@ CertiFlow is a lightweight backend API service built with FastAPI that generates
 
 ---
 
+### Try a batch
+
+Choose **Demo (3)**, select **Generate Bulk Certificates**, then open a PDF or download the ZIP. Scan a QR code to look up the matching demo record. Anyone can create samples. Use fictional names and keep the job URL private. Free hosting can take time to wake, and records can disappear when the disk is reset.
+
+### Retry and recovery behavior
+
+Send a random UUIDv4 in the optional `Idempotency-Key` header on POST requests to `/api/v1/certificates/generate`. Reuse it only for retries of the same batch. The server commits the key, a fingerprint of the validated request, the job and its recipients in one transaction.
+
+| Scenario | Expected result |
+| --- | --- |
+| Five concurrent requests with the same key and payload | One job ID and one set of certificates |
+| Same key with a changed payload | HTTP 409 |
+| No key or a fresh key | Independent job |
+| Single worker restarts with its database and files intact | Resume pending or interrupted items, preserving IDs and skipping completed and failed items |
+
+The dashboard reuses a key for an unacknowledged submission in the same page when the browser supports randomUUID. A refresh loses that key. Run one Uvicorn worker. Recovery runs during startup and requires the original disk. A distributed queue, authenticated issuers and durable storage would be needed for production.
+
+### Local benchmark
+
+Run `python scripts/benchmark.py` from the repository root after installing dependencies. It starts a disposable Uvicorn process on loopback, writes actual PDFs and QR codes to a temporary directory, polls status every 100 ms and removes its own data on exit.
+
+| Synthetic recipients | HTTP 202 received | Completion observed | PDFs per second | Failed |
+| ---: | ---: | ---: | ---: | ---: |
+| 10 | 12.4 ms | 0.257 s | 38.86 | 0 |
+| 100 | 13.1 ms | 2.028 s | 49.32 | 0 |
+| 1,000 | 61.1 ms | 20.461 s | 48.87 | 0 |
+
+One local run per size on Linux, Python 3.12.16, SQLite, one worker, in the order shown. Both timers start at submission. Completion includes polling delay and excludes ZIP download. Hosted results will vary.
+
 ## 🌟 Features
 
 - **Bulk Certificate Generation**: Accepts a list of recipients along with course metadata in a single request and returns an immediate job handle.
@@ -71,7 +100,9 @@ flowchart LR
 
 ## 🗄️ Database Design
 
-The database uses SQLite with two main tables:
+The database uses SQLite with three tables:
+
+- **`submissions`** stores optional retry keys, request fingerprints and job IDs.
 
 - **`jobs`**: Tracks bulk generation jobs, metadata (course name, issue date), overall status (`PENDING`, `PROCESSING`, `COMPLETED`, `COMPLETED_WITH_ERRORS`, `FAILED`), and completion counters (`total_count`, `success_count`, `failed_count`).
 - **`certificate_items`**: Tracks individual recipients within a job, unique `certificate_id`, processing status (`PENDING`, `PROCESSING`, `COMPLETED`, `FAILED`), output `file_path`, and any `error_message` if generation failed.
@@ -185,7 +216,7 @@ python run.py
 
 ## 🧪 Testing
 
-The test suite includes **17 tests passing**, covering:
+The test suite includes **22 tests**, covering:
 - Bulk job creation and accepted response
 - Recipient input validation (empty list, blank names, malformed email)
 - Asynchronous certificate generation and job completion
@@ -213,7 +244,7 @@ python -m pytest
 | `GET` | `/api/v1/certificates/jobs/{job_id}` | Check job status, progress, and recipient items |
 | `GET` | `/api/v1/certificates/{item_id}/download` | Download individual generated PDF certificate |
 | `GET` | `/api/v1/certificates/jobs/{job_id}/download-all` | Download all certificates for a job as a ZIP |
-| `GET` | `/api/v1/certificates/verify/{certificate_id}` | Verify certificate authenticity (JSON / HTML) |
+| `GET` | `/api/v1/certificates/verify/{certificate_id}` | Look up a demo record (JSON / HTML) |
 | `GET` | `/health` | Service health check |
 | `GET` | `/docs` | Interactive OpenAPI / Swagger UI |
 | `GET` | `/redoc` | ReDoc API documentation |

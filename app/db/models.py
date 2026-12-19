@@ -1,6 +1,6 @@
 """
 SQLAlchemy ORM models for jobs and certificate items.
-Strictly 2 tables for high simplicity, maintainability, and clean interview explanations.
+Each optional request key is committed atomically with its job.
 """
 import uuid
 import enum
@@ -45,6 +45,14 @@ class Job(Base):
 
     def __repr__(self) -> str:
         return f"<Job id={self.id} status={self.status} total={self.total_count}>"
+
+
+class Submission(Base):
+    __tablename__ = "submissions"
+
+    key = Column(String(36), primary_key=True)
+    fingerprint = Column(String(64), nullable=False)
+    job_id = Column(String(36), ForeignKey("jobs.id", ondelete="CASCADE"), unique=True, nullable=False)
 
 
 class CertificateItem(Base):

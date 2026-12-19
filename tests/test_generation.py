@@ -51,3 +51,7 @@ def test_sanitize_filename():
     assert sanitize_filename("John Doe") == "John_Doe"
     assert sanitize_filename("Jane/Doe\\Special:File*") == "Jane_Doe_Special_File_"
     assert sanitize_filename("   ") == "recipient"
+
+
+def test_render_hostname_gets_https_scheme():
+    assert Settings(BASE_URL="example.onrender.com/").BASE_URL == "https://example.onrender.com"
